@@ -176,6 +176,9 @@ class Stage1Pipeline:
             vocals.append(vocals_ids)
             instrumentals_ids = self.codec_tool.ids2npy(rearrange(codec_ids, "(n b) -> b n", b=2)[1])
             instrumentals.append(instrumentals_ids)
+        print("[DEBUG] VOCALS", f"{type(vocals)=}", f"{len(vocals)=}", f"{vocals=}", sep="\n")
+        print("[DEBUG] INSTRUMENTALS", f"{type(instrumentals)=}", f"{len(instrumentals)=}", f"{instrumentals=}", sep="\n")
+        #_=input("PAUSED...")
         vocals = np.concatenate(vocals, axis=1)
         instrumentals = np.concatenate(instrumentals, axis=1)
         stage1_output_dir = os.path.join(output_dir, "stage1")
@@ -257,7 +260,7 @@ class Stage1Pipeline_HF(Stage1Pipeline):
             # Use window slicing in case output sequence exceeds the context of model
             max_context = self.cache_size - max_new_tokens - 1
             if input_ids.shape[-1] > max_context:
-                print(f"Section {i}: output length {input_ids.shape[-1]} exceeding context length {max_context}, " f"dropping early segment(s) from prompt.")
+                print(f"Section {i}: output length {input_ids.shape[-1]} exceeding context length {max_context}, dropping early segment(s) from prompt.")
                 input_ids = self.shorten_input(input_ids, max_context)
 
             past_key_values = StaticCache(
@@ -300,7 +303,7 @@ class Stage1Pipeline_EXL2(Stage1Pipeline):
 
         # Load EXL2 model
         device_idx = self.device.index
-        gpu_split = [0] * torch.cuda.device_count()
+        gpu_split = [0.0] * torch.cuda.device_count()
         gpu_split[device_idx] = 9999
         exl2_config = ExLlamaV2Config(model_path)
         exl2_config.no_sdpa = True  # TODO: Figure out why SDPA slows to a crawl when given custom attn mask
@@ -409,6 +412,8 @@ class Stage1Pipeline_EXL2(Stage1Pipeline):
                 # Transformers-equiv. CFG
                 if cfg:
                     cfg_scale = sample_settings.guidance_scale_seg0 if i == 0 else sample_settings.guidance_scale
+                    if not cfg_scale:
+                        raise ValueError("cfg_scale is None but cfg was requested")
                     logits = logits.float()
                     logits = F.log_softmax(logits, dim=-1)
                     logits = cfg_scale * logits[0] + (1 - cfg_scale) * logits[1]
