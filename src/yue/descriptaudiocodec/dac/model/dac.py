@@ -1,5 +1,5 @@
+from collections.abc import Sequence
 import math
-from typing import List
 from typing import Union
 
 import numpy as np
@@ -18,7 +18,8 @@ from dac.nn.quantize import ResidualVectorQuantize
 def init_weights(m):
     if isinstance(m, nn.Conv1d):
         nn.init.trunc_normal_(m.weight, std=0.02)
-        nn.init.constant_(m.bias, 0)
+        if m.bias is not None:
+            nn.init.constant_(m.bias, 0)
 
 
 class ResidualUnit(nn.Module):
@@ -60,12 +61,13 @@ class EncoderBlock(nn.Module):
     def forward(self, x):
         return self.block(x)
 
+ENCODER_STRIDES: Sequence[int] = [2, 4, 8, 8]
 
 class Encoder(nn.Module):
     def __init__(
         self,
         d_model: int = 64,
-        strides: list = [2, 4, 8, 8],
+        strides = ENCODER_STRIDES,
         d_latent: int = 256,
     ):
         super().__init__()
@@ -88,7 +90,7 @@ class Encoder(nn.Module):
         self.enc_dim = d_model
 
     def forward(self, x):
-        return self.block(x)
+        return self.block(x) # type: ignore
 
 
 class DecoderBlock(nn.Module):
@@ -148,15 +150,16 @@ class Decoder(nn.Module):
     def forward(self, x):
         return self.model(x)
 
-
+DAC_ENCODER_RATES: Sequence[int] = [2, 4, 8, 8]
+DAC_DECODER_RATES: Sequence[int] = [8, 8, 4, 2]
 class DAC(BaseModel, CodecMixin):
     def __init__(
         self,
         encoder_dim: int = 64,
-        encoder_rates: List[int] = [2, 4, 8, 8],
-        latent_dim: int = None,
+        encoder_rates = DAC_ENCODER_RATES,
+        latent_dim: int | None = None,
         decoder_dim: int = 1536,
-        decoder_rates: List[int] = [8, 8, 4, 2],
+        decoder_rates= DAC_DECODER_RATES,
         n_codebooks: int = 9,
         codebook_size: int = 1024,
         codebook_dim: Union[int, list] = 8,
@@ -177,6 +180,9 @@ class DAC(BaseModel, CodecMixin):
         self.latent_dim = latent_dim
 
         self.hop_length = np.prod(encoder_rates)
+        
+        if not isinstance(latent_dim, int):
+            raise ValueError("latent_dim must be an integer")
         self.encoder = Encoder(encoder_dim, encoder_rates, latent_dim)
 
         self.n_codebooks = n_codebooks
@@ -214,7 +220,7 @@ class DAC(BaseModel, CodecMixin):
     def encode(
         self,
         audio_data: torch.Tensor,
-        n_quantizers: int = None,
+        n_quantizers: int| None = None,
     ):
         """Encode given audio data and return quantized latent codes
 
@@ -273,8 +279,8 @@ class DAC(BaseModel, CodecMixin):
     def forward(
         self,
         audio_data: torch.Tensor,
-        sample_rate: int = None,
-        n_quantizers: int = None,
+        sample_rate: int | None= None,
+        n_quantizers: int | None = None,
     ):
         """Model forward pass
 
@@ -359,6 +365,8 @@ if __name__ == "__main__":
     out.backward(grad)
 
     # Check non-zero values
+    if x.grad is None:
+        raise ValueError("x.grad is None")
     gradmap = x.grad.squeeze(0)
     gradmap = (gradmap != 0).sum(0)  # sum across features
     rf = (gradmap != 0).sum()

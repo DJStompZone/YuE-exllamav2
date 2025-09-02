@@ -8,6 +8,7 @@ from common import parser, seed_everything
 from models.soundstream_hubert_new import SoundStream
 from omegaconf import OmegaConf
 from post_process_audio import replace_low_freq_with_energy_matched
+
 from vocoder import build_codec_model, process_audio
 
 
@@ -18,7 +19,7 @@ def save_audio(wav: torch.Tensor, path, sample_rate: int, rescale: bool = False)
         os.makedirs(folder_path)
     limit = 0.99
     max_val = wav.abs().max()
-    wav = wav * min(limit / max_val, 1) if rescale else wav.clamp(-limit, limit)
+    wav = wav * min(limit / max_val, 1) if rescale else wav.clamp(-limit, limit) # type: ignore
     torchaudio.save(str(path), wav, sample_rate=sample_rate, encoding="PCM_S", bits_per_sample=16)
 
 
@@ -68,13 +69,15 @@ def post_process(
     for npy in stage2_result:
         if "itrack" in npy:
             # Process instrumental
-            instrumental_output = process_audio(npy, os.path.join(vocoder_stems_dir, "itrack.mp3"), rescale, device, inst_decoder, codec_model)
+            instrumental_output: torch.Tensor = process_audio(npy, os.path.join(vocoder_stems_dir, "itrack.mp3"), rescale, device, inst_decoder, codec_model)
         else:
             # Process vocal
-            vocal_output = process_audio(npy, os.path.join(vocoder_stems_dir, "vtrack.mp3"), rescale, device, vocal_decoder, codec_model)
+            vocal_output: torch.Tensor = process_audio(npy, os.path.join(vocoder_stems_dir, "vtrack.mp3"), rescale, device, vocal_decoder, codec_model)
     # mix tracks
     try:
-        mix_output = instrumental_output + vocal_output
+        if not isinstance(instrumental_output, torch.Tensor) or not isinstance(vocal_output, torch.Tensor):
+            raise RuntimeError("instrumental_output or vocal_output is not a tensor")
+        mix_output: torch.Tensor = instrumental_output + vocal_output
         vocoder_mix = os.path.join(vocoder_mix_dir, os.path.basename(recons_mix))
         save_audio(mix_output, vocoder_mix, 44100, rescale)
         print(f"Created mix: {vocoder_mix}")

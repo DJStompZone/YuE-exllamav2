@@ -102,16 +102,16 @@ param(
   [int]$Stage2CacheSize = 32768,
   [int]$CudaIdx = 0,
 
-  # Model DL
+  # Stage 1 Model DL example
   # hf download m-a-p/YuE-s1-7B-anneal-en-cot --local-dir .\models\YuE-s1
-  [string]$Stage1Model = "C:/Users/desco/CodeProjects/YuE-exllamav2/models/YuE-s1-cot-exl2",
+  [string]$Stage1Model = "./models/YuE-s1-icl-exl2-8.0/8.0bpw",
 
-  # Model DL
+  # Stage 2 Model DL example
   # hf download m-a-p/YuE-s2-1B-general --local-dir .\models\YuE-s2
-  [string]$Stage2Model = "C:/Users/desco/CodeProjects/YuE-exllamav2/models/YuE-s2-exl2",
+  [string]$Stage2Model = "./models/YuE-s2-exl2-8.0",
   
   [int]$RunNSegments = 2,
-  [int]$Stage2BatchSize = 4,
+  [int]$Stage2BatchSize = 2,
 
   [string]$OutputDir = "./output",
 

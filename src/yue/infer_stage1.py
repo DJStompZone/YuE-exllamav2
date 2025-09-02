@@ -10,8 +10,8 @@ import torchaudio
 from codecmanipulator import CodecManipulator
 from common import BlockTokenRangeProcessor, parser, seed_everything, get_cache_class
 from einops import rearrange
-from exllamav2 import ExLlamaV2, ExLlamaV2Config, ExLlamaV2Tokenizer
-from exllamav2.generator import ExLlamaV2Sampler
+from exllamav2 import ExLlamaV2, ExLlamaV2Config, ExLlamaV2Tokenizer # type: ignore
+from exllamav2.generator import ExLlamaV2Sampler # type: ignore
 from mmtokenizer import _MMSentencePieceTokenizer
 from models.soundstream_hubert_new import SoundStream
 from omegaconf import OmegaConf
@@ -122,7 +122,7 @@ class Stage1Pipeline:
             # Format audio prompt
             code_ids = self.codec_tool.npy2ids(raw_codes[0])
             audio_prompt_codec = code_ids[int(prompt_start_time * 50) : int(prompt_end_time * 50)]  # 50 is tps of xcodec
-        audio_prompt_codec_ids = [self.mmtokenizer.soa] + self.codec_tool.sep_ids + audio_prompt_codec + [self.mmtokenizer.eoa]
+        audio_prompt_codec_ids = [self.mmtokenizer.soa] + self.codec_tool.sep_ids + audio_prompt_codec + [self.mmtokenizer.eoa] # type: ignore
         sentence_ids = self.mmtokenizer.tokenize("[start_of_reference]") + audio_prompt_codec_ids + self.mmtokenizer.tokenize("[end_of_reference]")
         return sentence_ids
 
@@ -150,11 +150,11 @@ class Stage1Pipeline:
                 prompt_start_time,
                 prompt_end_time,
             )
-        return head_id + self.start_of_segment + self.mmtokenizer.tokenize(section_text) + [self.mmtokenizer.soa] + self.codec_tool.sep_ids
+        return head_id + self.start_of_segment + self.mmtokenizer.tokenize(section_text) + [self.mmtokenizer.soa] + self.codec_tool.sep_ids # type: ignore
 
     def get_segment_prompt(self, segment_p: str):
         section_text = segment_p.replace("[start_of_segment]", "").replace("[end_of_segment]", "")
-        return self.end_of_segment + self.start_of_segment + self.mmtokenizer.tokenize(section_text) + [self.mmtokenizer.soa] + self.codec_tool.sep_ids
+        return self.end_of_segment + self.start_of_segment + self.mmtokenizer.tokenize(section_text) + [self.mmtokenizer.soa] + self.codec_tool.sep_ids # type: ignore
 
     def save(self, raw_output: torch.Tensor, output_dir: str, use_audio_prompt: bool, use_dual_tracks_prompt: bool):
         # save raw output and check sanity
@@ -255,7 +255,7 @@ class Stage1Pipeline_HF(Stage1Pipeline):
             else:
                 prompt_ids = self.get_segment_prompt(prompt_texts[i + 1])
             prompt_ids = torch.as_tensor(prompt_ids).unsqueeze(0).to(self.device)
-            input_ids = torch.cat([raw_output, prompt_ids], dim=1) if i > 0 else prompt_ids
+            input_ids = torch.cat([raw_output, prompt_ids], dim=1) if i > 0 else prompt_ids # type: ignore
 
             # Use window slicing in case output sequence exceeds the context of model
             max_context = self.cache_size - max_new_tokens - 1
@@ -269,7 +269,7 @@ class Stage1Pipeline_HF(Stage1Pipeline):
 
             processors = LogitsProcessorList([BlockTokenRangeProcessor(0, 32002), BlockTokenRangeProcessor(32016, 32016)])
 
-            output_seq = self.model.generate(
+            output_seq= self.model.generate(
                 input_ids=input_ids,
                 max_new_tokens=max_new_tokens,
                 min_new_tokens=100,
@@ -285,12 +285,14 @@ class Stage1Pipeline_HF(Stage1Pipeline):
             )
 
             if output_seq[0][-1].item() != self.mmtokenizer.eoa:
-                tensor_eoa = torch.tensor([[self.mmtokenizer.eoa]], dtype=torch.long, device=output_seq.device)
-                output_seq = torch.cat((output_seq, tensor_eoa), dim=1)
+                tensor_eoa = torch.tensor([[self.mmtokenizer.eoa]], dtype=torch.long, device=output_seq.device) # type: ignore
+                output_seq = torch.cat((output_seq, tensor_eoa), dim=1) # type: ignore
             if i > 0:
-                raw_output = torch.cat([raw_output, prompt_ids, output_seq[:, input_ids.shape[-1] :]], dim=1)
+                raw_output = torch.cat([raw_output, prompt_ids, output_seq[:, input_ids.shape[-1] :]], dim=1) # type: ignore
             else:
                 raw_output = output_seq
+        if not isinstance(raw_output, torch.Tensor):
+            raise ValueError("raw_output is not a torch.Tensor as expected")
         return raw_output
 
 
@@ -357,7 +359,7 @@ class Stage1Pipeline_EXL2(Stage1Pipeline):
         gen_settings = ExLlamaV2Sampler.Settings(
             top_k=0, top_p=sample_settings.top_p, token_repetition_penalty=sample_settings.repetition_penalty, temperature=sample_settings.temperature
         )
-        gen_settings.allow_tokens(self.tokenizer, [32002] + list(range(45334, 56722)))
+        gen_settings.allow_tokens(self.tokenizer, [32002] + list(range(45334, 56722))) # type: ignore
 
         # RNG for sampling, could seed here
         rng = random.Random()
@@ -407,19 +409,23 @@ class Stage1Pipeline_EXL2(Stage1Pipeline):
             logits = self.model.forward(incremental_ids[:, :], cache=cache, input_mask=input_mask, position_offsets=position_offsets, last_id_only=True)
 
             # Generate until EOS or max_new_tokens
-            for new_tokens in tqdm(range(max_new_tokens)):
+            for _new_tokens in tqdm(range(max_new_tokens)):
 
                 # Transformers-equiv. CFG
                 if cfg:
                     cfg_scale = sample_settings.guidance_scale_seg0 if i == 0 else sample_settings.guidance_scale
                     if not cfg_scale:
                         raise ValueError("cfg_scale is None but cfg was requested")
+                    if not isinstance(logits, torch.Tensor):
+                        raise ValueError("logits is not a torch.Tensor as expected")
                     logits = logits.float()
                     logits = F.log_softmax(logits, dim=-1)
                     logits = cfg_scale * logits[0] + (1 - cfg_scale) * logits[1]
                     logits = logits.unsqueeze(0)
 
                 # Sample
+                if not isinstance(logits, torch.Tensor):
+                        raise ValueError("logits is not a torch.Tensor as expected")
                 logits = logits.float().cpu()
                 sample, _, _, _, _ = ExLlamaV2Sampler.sample(logits, gen_settings, full_ids[:1], rng.random(), self.tokenizer)
                 if cfg:

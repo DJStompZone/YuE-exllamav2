@@ -2,14 +2,12 @@
 """
 Low-band replace with linear-phase crossover, envelope matching, lag alignment, and true-peak-safe output.
 
-This script replaces the low-frequency content of 'b' with energy-matched low-frequency content from 'a',
-using a *complementary* raised-cosine crossover in the STFT domain. It aligns 'a' to 'b' by low-band
-cross-correlation, matches the low-band *spectral envelope* (not a blunt RMS scalar), and blends the
-complex STFTs to avoid phase nasties at the crossover. Output is true-peak-normalized to a headroom target.
+Exposes two callables:
+- replace_low_freq_with_energy_matched_linearphase(...)  # new canonical
+- replace_low_freq_with_energy_matched(...)              # compatibility alias -> calls the new one
 
-Usage:
-    python combine_lowband.py <stage2_output_dir>
-    Optional flags: see --help
+Usage (CLI):
+    python post_process_audio.py <stage2_output_dir> [--flags]
 
 Author: DJ Stomp <85457381+DJStompZone@users.noreply.github.com>
 License: MIT
@@ -23,13 +21,17 @@ import re
 
 import torch
 import torchaudio
-import torchaudio.transforms as transforms
+import torchaudio.transforms as T
+
+__all__ = [
+    "replace_low_freq_with_energy_matched_linearphase",
+    "replace_low_freq_with_energy_matched",
+]
 
 
 def safe_load_audio(path: str) -> tuple[torch.Tensor, int]:
     """
     Load audio as float32 [-1, 1], shape (channels, samples), with explicit, useful failure.
-    Raises with a helpful message if MP3/backends are missing.
     """
     try:
         wav, sr = torchaudio.load(path)
@@ -38,7 +40,7 @@ def safe_load_audio(path: str) -> tuple[torch.Tensor, int]:
         return wav.contiguous(), int(sr)
     except Exception as e:
         raise RuntimeError(
-            f"Failed to load '{path}'. torchaudio needs a backend with MP3 support " +\
+            f"Failed to load '{path}'. torchaudio needs a backend with MP3 support "+\
             f"(sox_io/ffmpeg). Verify torchaudio build and system codecs."
         ) from e
 
@@ -47,45 +49,27 @@ def match_channels_to_b(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """
     Conform 'a' to the channel layout of 'b'. If 'b' is stereo and 'a' is mono, duplicate.
     If 'b' is mono and 'a' is stereo, downmix. If counts match, return 'a' unchanged.
-    For other mismatches, fallback to truncation or repeat until counts align.
+    For other mismatches, fallback to truncation/padding (warn).
     """
     ca, cb = a.shape[0], b.shape[0]
     if ca == cb:
         return a
     if cb == 1 and ca > 1:
-        # Downmix 'a' to mono
         return a.mean(dim=0, keepdim=True)
     if cb > 1 and ca == 1:
-        # Duplicate mono 'a' to all channels of 'b'
         return a.expand(cb, -1)
     if cb > 1 and ca > 1:
-        # If both multi-channel, but different counts
         if ca > cb:
             return a[:cb, :]
         return torch.cat([a] + [a[-1:, :]] * (cb - ca), dim=0)
 
-    # Default
     logging.warning(
-        f"Unexpected channel mismatch: a has {ca}, b has {cb}. "+\
-        f"Falling back to truncation/padding."
+        f"Unexpected channel mismatch: a has {ca}, b has {cb}. Falling back to truncation/padding."
     )
     if ca >= cb:
         return a[:cb, :]
     else:
         return torch.cat([a] + [a[-1:, :]] * (cb - ca), dim=0)
-
-
-
-def stft_mag_phase(x: torch.Tensor, n_fft: int, hop_length: int, win_length: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    Compute STFT and return magnitude and phase. Shapes: (ch, freq, frames).
-    """
-    window = torch.hann_window(win_length, dtype=x.dtype, device=x.device, periodic=True)
-    X = torch.stft(
-        x, n_fft=n_fft, hop_length=hop_length, win_length=win_length,
-        window=window, center=True, return_complex=True
-    )
-    return X.abs(), torch.angle(X)
 
 
 def stft_complex(x: torch.Tensor, n_fft: int, hop_length: int, win_length: int) -> torch.Tensor:
@@ -150,7 +134,7 @@ def smooth_along_freq(mag: torch.Tensor, kernel_size: int = 21) -> torch.Tensor:
     return x
 
 
-def estimate_lowband_lag(a_low: torch.Tensor, b_low: torch.Tensor, max_shift: int) -> int | float:
+def estimate_lowband_lag(a_low: torch.Tensor, b_low: torch.Tensor, max_shift: int) -> int:
     """
     Estimate sample-alignment lag via FFT-based xcorr on mono mix of low-passed signals.
     Positive result means 'a' lags and should be advanced (shift left).
@@ -172,16 +156,16 @@ def estimate_lowband_lag(a_low: torch.Tensor, b_low: torch.Tensor, max_shift: in
     left = max(0, n - 1 - max_shift)
     right = min(corr.shape[-1], n - 1 + max_shift + 1)
     peak = torch.argmax(corr[..., left:right]).item()
-    return (left + peak) - (n - 1)
+    return int((left + peak) - (n - 1))
 
 
-def time_shift_circular(x: torch.Tensor, shift: int | float) -> torch.Tensor:
+def time_shift_circular(x: torch.Tensor, shift: int) -> torch.Tensor:
     """
     Circularly shift by 'shift' samples. Positive shift advances the signal (left).
     """
     if shift == 0:
         return x
-    return torch.roll(x, shifts=int(-shift), dims=-1)
+    return torch.roll(x, shifts=-shift, dims=-1)
 
 
 def measure_true_peak(x: torch.Tensor, oversample: int = 4) -> float:
@@ -221,35 +205,15 @@ def replace_low_freq_with_energy_matched_linearphase(
     oversample_truepeak: int = 4,
     write_wav_not_mp3: bool = True,
     max_lag_seconds: float = 0.1
-):
+) -> None:
     """
     Production-safe low-band replacement with complex-domain linear-phase crossover and envelope matching.
-
-    Steps:
-        1) Load 'a' and 'b'; resample 'a' to match 'b'.
-        2) Conform 'a' channels to 'b'.
-        3) Align 'a' to 'b' via low-band cross-correlation with bounded lag.
-        4) STFT both; compute low-band spectral envelope match (per frequency, smoothed).
-        5) Construct complementary raised-cosine low/high weights around cutoff with a finite transition band.
-        6) Crossfade the complex spectra: w_low * A_low_matched + w_high * B.
-        7) ISTFT; true-peak-normalize to requested headroom; write output (.wav default).
-
-    Audible goals:
-        - Zero phase smear at crossover.
-        - Preserve low-end punch and timbre via envelope match.
-        - Stable peak level across files without clipping surprises.
-
-    Safety:
-        - Gain ratio is clamped [0.1, 10.0].
-        - NaNs/Infs guard-railed.
-        - Lag search bounded by max_lag_seconds.
     """
     wave_a, sr_a = safe_load_audio(a_file)
     wave_b, sr_b = safe_load_audio(b_file)
 
     if sr_a != sr_b:
-        wave_a = transforms.Resample(orig_freq=sr_a, new_freq=sr_b)(wave_a)
-        sr_a = sr_b
+        wave_a = T.Resample(orig_freq=sr_a, new_freq=sr_b)(wave_a)
 
     wave_a = match_channels_to_b(wave_a, wave_b)
 
@@ -265,7 +229,7 @@ def replace_low_freq_with_energy_matched_linearphase(
     wave_b = wave_b[..., :n].contiguous()
 
     if hop_length is None:
-        hop_length = n_fft // 4
+        hop_length = max(1, n_fft // 4)
     win_length = n_fft
 
     Xa = stft_complex(wave_a, n_fft=n_fft, hop_length=hop_length, win_length=win_length)
@@ -308,10 +272,37 @@ def replace_low_freq_with_energy_matched_linearphase(
 
     y = normalize_true_peak(y, headroom_db=headroom_db, oversample=oversample_truepeak)
 
-    root, _ext = os.path.splitext(c_file)
+    root, _ = os.path.splitext(c_file)
     out_path = root + ".wav" if write_wav_not_mp3 else c_file
     torchaudio.save(out_path, y.to(torch.float32), sample_rate=sr_b, encoding="PCM_S", bits_per_sample=24)
     logging.info(f"Wrote {os.path.basename(out_path)}")
+
+
+def replace_low_freq_with_energy_matched(
+    a_file: str,
+    b_file: str,
+    c_file: str,
+    cutoff_freq: float = 5500.0,
+    eps: float = 1e-10,
+) -> None:
+    """
+    Backwards-compatibility alias. Calls the improved linear-phase implementation with sane defaults.
+    The 'eps' arg is accepted for signature compatibility and ignored internally.
+    """
+    replace_low_freq_with_energy_matched_linearphase(
+        a_file=a_file,
+        b_file=b_file,
+        c_file=c_file,
+        cutoff_freq=cutoff_freq,
+        transition_width_hz=1000.0,
+        n_fft=4096,
+        hop_length=None,
+        envelope_smooth_bins=31,
+        headroom_db=1.0,
+        oversample_truepeak=4,
+        write_wav_not_mp3=True,
+        max_lag_seconds=0.1,
+    )
 
 
 def collect_pairs(stage2_output_dir: str) -> list[tuple[str, str, str]]:

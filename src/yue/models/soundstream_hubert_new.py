@@ -1,21 +1,17 @@
  
 
 from typing import Sequence, Optional, Union
-import sys
 # sys.path.append('/aifs4su/data/zheny/fairseq/vae_v2/codec_final')
 import math
-import random
 
 import torch
 import torch.nn as nn
 import numpy as np
 import torch.nn.functional as F
 
-from modules.seanet import SEANetEncoder, SEANetDecoder
 from quantization  import ResidualVectorQuantizer#,VectorQuantize
 from transformers import  AutoModel
 # from transformers import WhisperProcessor, WhisperForConditionalGeneration
-from transformers import AutoFeatureExtractor, WhisperModel
 # sys.path.append('/scratch/buildlam/codeclm/jiahaopan/codec_final/RepCodec')
 from RepCodec.repcodec.modules.encoder import Encoder
 from RepCodec.repcodec.modules.decoder import Decoder
@@ -37,6 +33,8 @@ def get_model_size(model):
     
     return total_params, model_size_mb
 
+TARGET_BANDWIDTHS: Sequence[int|float] = [1, 1.5, 2, 4, 6]
+RATIOS : Sequence[int] = [8, 5, 4, 2]
 
 class SoundStream(nn.Module):
     """ SoundStream model or EnCodec model.
@@ -56,8 +54,8 @@ class SoundStream(nn.Module):
         n_filters: int = 32,
         D: int = 128,
         # target_bandwidths: Sequence[Union[int, float]] = [0.5, 1, 1.5, 2, 4, 6],
-        target_bandwidths: Sequence[Union[int, float]] = [1, 1.5, 2, 4, 6],
-        ratios: Sequence[int] = [8, 5, 4, 2], #  downsampling by 320
+        target_bandwidths: Sequence[Union[int, float]] = TARGET_BANDWIDTHS,
+        ratios: Sequence[int] = RATIOS, #  downsampling by 320
         sample_rate: int = 16000,
         bins: int = 1024,
         normalize: bool = False,
@@ -91,7 +89,7 @@ class SoundStream(nn.Module):
         #     ckpt = '/aifs4su/data/zheny/fairseq/outputs/2024-05-08/12-50-35/checkpoints2/checkpoint_8_225000_converted.pt',
         # )#.to(self.args.device)
         # self.upstream.model = self.upstream.model.to(self.device)
-        c=1
+        _c=1
         # self.upstream(wavs) 
         # self.processor = AutoProcessor.from_pretrained("facebook/hubert-large-ls960-ft")
 
@@ -113,7 +111,15 @@ class SoundStream(nn.Module):
         self.fc_post2= nn.Linear( D+768,  D)
 
     def get_last_layer(self):
-        return self.decoder.layers[-1].weight
+        if not hasattr(self.decoder_2, 'layers'):
+            raise AttributeError('The model does not have the attribute `layers`.')
+        _lastlayer = self.decoder.layers[-1] # type: ignore
+        if not hasattr(_lastlayer, 'weight'):
+            if hasattr(_lastlayer, 'conv'):
+                _lastlayer = _lastlayer.conv # type: ignore
+            else:
+                raise AttributeError('Could not find the last layer.')
+        return _lastlayer.weight # type: ignore
     
     def calculate_rec_loss(self, rec, target):  
  
@@ -139,7 +145,7 @@ class SoundStream(nn.Module):
  
     def forward(self, x: torch.Tensor, bw: int):
 
-        e_semantic_input = self.get_regress_target_whisper(x).detach()
+        e_semantic_input = self.get_regress_target_whisper(x).detach() # type: ignore
 
         e_semantic = self.encoder_semantic(e_semantic_input.transpose(1, 2))
         e_acoustic = self.encoder(x)
@@ -150,7 +156,7 @@ class SoundStream(nn.Module):
         e = self.fc_prior(e.transpose(1, 2)).transpose(1, 2)
 
  
-        quantized, codes, bandwidth, commit_loss  = self.quantizer(e, self.frame_rate, bw)
+        quantized, _codes, _bandwidth, commit_loss  = self.quantizer(e, self.frame_rate, bw)
 
         quantized_semantic = self.fc_post1(quantized.transpose(1, 2)).transpose(1, 2)
         quantized_acoustic = self.fc_post2(quantized.transpose(1, 2)).transpose(1, 2)
@@ -189,7 +195,7 @@ class SoundStream(nn.Module):
 
         e = self.fc_prior(e.transpose(1, 2)).transpose(1, 2)
 
-        quantized, codes, bandwidth, commit_loss  = self.quantizer(e, self.frame_rate, bw)
+        quantized, codes, _bandwidth, _commit_loss  = self.quantizer(e, self.frame_rate, bw)
         return codes
 
     def get_embed(self, codes: torch.Tensor) -> torch.Tensor:
