@@ -6,13 +6,13 @@ import torch
 import torchaudio
 import transformers
 
-from vocos.discriminators import MultiPeriodDiscriminator, MultiResolutionDiscriminator
-from vocos.feature_extractors import FeatureExtractor
-from vocos.heads import FourierHead
-from vocos.helpers import plot_spectrogram_to_numpy
-from vocos.loss import DiscriminatorLoss, GeneratorLoss, FeatureMatchingLoss, MelSpecReconstructionLoss
-from vocos.models import Backbone
-from vocos.modules import safe_log
+from .discriminators import MultiPeriodDiscriminator, MultiResolutionDiscriminator
+from .feature_extractors import FeatureExtractor
+from .heads import FourierHead
+from .helpers import plot_spectrogram_to_numpy
+from .loss import DiscriminatorLoss, GeneratorLoss, FeatureMatchingLoss, MelSpecReconstructionLoss
+from .models import Backbone
+from .modules import safe_log
 
 
 class VocosExp(pl.LightningModule):

@@ -5,7 +5,7 @@ import torchaudio
 # from encodec import EncodecModel
 from torch import nn
 from omegaconf import OmegaConf
-from vocos.modules import safe_log
+from .modules import safe_log
 # from vocos.xcodec.models.soundstream_hubert_new import SoundStream
 
 class FeatureExtractor(nn.Module):

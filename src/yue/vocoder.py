@@ -10,8 +10,7 @@ import torch
 import torchaudio
 from omegaconf import OmegaConf
 from tqdm import tqdm
-from vocos import VocosDecoder
-from yue.vocos.pretrained import Vocos
+from .vocos import VocosDecoder
 
 
 def build_soundstream_model(config):
@@ -36,7 +35,7 @@ def save_audio(wav: torch.Tensor, path: tp.Union[Path, str], sample_rate: int, r
     path = str(Path(path).with_suffix('.mp3'))
     torchaudio.save(path, wav, sample_rate=sample_rate)
 
-def process_audio(input_file, output_file, rescale, device, decoder: Vocos, soundstream):
+def process_audio(input_file, output_file, rescale, device, decoder, soundstream):
     compressed = np.load(input_file, allow_pickle=True).astype(np.int16)
     print(f"Processing {input_file}")
     print(f"Compressed shape: {compressed.shape}")
